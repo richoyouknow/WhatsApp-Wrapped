@@ -19,6 +19,21 @@ function traceRoundRect(
   ctx.closePath();
 }
 
+const CANVAS_EMOJI_RE =
+  /((?:[\u{1F1E6}-\u{1F1FF}]{2})|(?:[#*0-9]\uFE0F?\u20E3)|(?:\p{Extended_Pictographic}[\u{1F3FB}-\u{1F3FF}\uFE0F]?(?:\u200D\p{Extended_Pictographic}[\u{1F3FB}-\u{1F3FF}\uFE0F]?)*))/gu;
+
+function extractEmojisFromStrings(texts: string[]): string[] {
+  const found = new Set<string>();
+  for (const t of texts) {
+    if (!t) continue;
+    const matches = t.match(CANVAS_EMOJI_RE);
+    if (matches) {
+      for (const m of matches) found.add(m);
+    }
+  }
+  return Array.from(found);
+}
+
 function fitTextFont(
   ctx: CanvasRenderingContext2D,
   text: string,
@@ -27,7 +42,7 @@ function fitTextFont(
   minSize: number,
   weight: number,
   family: string
-): string {
+): { font: string; size: number } {
   let size = startSize;
   while (size > minSize) {
     ctx.font = `${weight} ${size}px ${family}`;
@@ -35,7 +50,95 @@ function fitTextFont(
     size -= 2;
   }
   ctx.font = `${weight} ${size}px ${family}`;
-  return ctx.font;
+  return { font: ctx.font, size };
+}
+
+function splitRichParts(text: string): { value: string; isEmoji: boolean }[] {
+  const parts = text.split(CANVAS_EMOJI_RE);
+  const out: { value: string; isEmoji: boolean }[] = [];
+  for (let idx = 0; idx < parts.length; idx++) {
+    const part = parts[idx];
+    if (!part) continue;
+    out.push({ value: part, isEmoji: idx % 2 === 1 });
+  }
+  return out;
+}
+
+function measureRichText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  font: string,
+  fontSize: number
+): number {
+  ctx.font = font;
+  const emojiSize = Math.round(fontSize * 0.92);
+  let width = 0;
+  for (const part of splitRichParts(text)) {
+    if (part.isEmoji) {
+      width += emojiSize + 2;
+    } else {
+      width += ctx.measureText(part.value).width;
+    }
+  }
+  return width;
+}
+
+function fitRichTextFont(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  startSize: number,
+  minSize: number,
+  weight: number,
+  family: string
+): { font: string; size: number } {
+  let size = startSize;
+  while (size > minSize) {
+    const font = `${weight} ${size}px ${family}`;
+    if (measureRichText(ctx, text, font, size) <= maxWidth) {
+      ctx.font = font;
+      return { font, size };
+    }
+    size -= 2;
+  }
+  const font = `${weight} ${size}px ${family}`;
+  ctx.font = font;
+  return { font, size };
+}
+
+function drawRichText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  font: string,
+  fontSize: number,
+  color: string,
+  emojiMap: Map<string, HTMLImageElement | null>
+): void {
+  ctx.font = font;
+  ctx.fillStyle = color;
+  const emojiSize = Math.round(fontSize * 0.92);
+  const emojiTop = Math.round(y - fontSize * 0.78);
+  let cursorX = x;
+
+  for (const part of splitRichParts(text)) {
+    if (part.isEmoji) {
+      drawEmojiOrFallback(
+        ctx,
+        part.value,
+        emojiMap.get(part.value) ?? null,
+        cursorX + 1,
+        emojiTop,
+        emojiSize
+      );
+      cursorX += emojiSize + 2;
+    } else {
+      ctx.fillStyle = color;
+      ctx.fillText(part.value, cursorX, y);
+      cursorX += ctx.measureText(part.value).width;
+    }
+  }
 }
 
 function drawEmojiOrFallback(
@@ -103,9 +206,20 @@ export async function downloadSummaryPng(d: WrappedStats): Promise<void> {
     }
   }
 
-  /* Preload WhatsApp/Apple-style PNG emojis for crisp rendering on Windows & mobile */
+  /* Preload WhatsApp/Apple-style PNG emojis (including any inside contact names) */
   const topEmojis = d.topEmojisOverall.slice(0, 5);
-  const emojisToLoad = Array.from(new Set([...topEmojis.map(([em]) => em), '⚖️', '🫡']));
+  const embeddedEmojis = extractEmojisFromStrings([
+    d.p1,
+    d.p2,
+    d.starterLeader.sender,
+    d.doubleText.leader,
+    d.bucin.verdictTitle,
+    d.bucin.defenseName,
+    ...d.senderShares.map((s) => s.sender),
+  ]);
+  const emojisToLoad = Array.from(
+    new Set([...topEmojis.map(([em]) => em), ...embeddedEmojis, '⚖️', '🫡'])
+  );
   const loadedEntries = await Promise.all(
     emojisToLoad.map(async (em) => [em, await loadWhatsAppEmojiImage(em)] as const)
   );
@@ -168,13 +282,12 @@ export async function downloadSummaryPng(d: WrappedStats): Promise<void> {
   const titleText = d.isGroup
     ? `${d.p1}, ${d.p2} & ${d.participantCount - 2} lain`
     : `${d.p1} & ${d.p2}`;
-  ctx.fillStyle = '#F5EFE6';
-  fitTextFont(ctx, titleText, contentW, 82, 46, 900, DISPLAY);
-  ctx.fillText(titleText, padX, 232);
+  const titleFont = fitRichTextFont(ctx, titleText, contentW, 82, 42, 900, DISPLAY);
+  drawRichText(ctx, titleText, padX, 232, titleFont.font, titleFont.size, '#F5EFE6', emojiImages);
 
   ctx.fillStyle = '#C2B9AE';
-  ctx.font = `600 26px ${SANS}`;
-  ctx.fillText(d.periodLabel, padX, 282, contentW);
+  fitTextFont(ctx, d.periodLabel, contentW, 26, 18, 600, SANS);
+  ctx.fillText(d.periodLabel, padX, 282);
 
   /* ============================================================
      3. HERO WARM PAPER CUTOUT SLAB: VOLUME + TUG-OF-WAR BAR
@@ -190,31 +303,44 @@ export async function downloadSummaryPng(d: WrappedStats): Promise<void> {
   ctx.font = `800 22px ${SANS}`;
   ctx.fillText('TOTAL OBROLAN', padX + 44, heroY + 56);
 
-  /* Giant message count */
+  /* Left column (strictly bounded to max 416px so it never touches right metrics) */
+  const leftZoneX = padX + 42;
+  const leftZoneMaxW = 416;
   const totalStr = d.totalMessages.toLocaleString('id-ID');
+  let numSize = 118;
+  let numWidth = 0;
+  let pesanWidth = 0;
+  while (numSize > 56) {
+    ctx.font = `900 ${numSize}px ${DISPLAY}`;
+    numWidth = ctx.measureText(totalStr).width;
+    ctx.font = `700 26px ${SANS}`;
+    pesanWidth = ctx.measureText('pesan').width;
+    if (numWidth + 14 + pesanWidth <= leftZoneMaxW) break;
+    numSize -= 2;
+  }
+
   ctx.fillStyle = '#141210';
-  fitTextFont(ctx, totalStr, 450, 124, 72, 900, DISPLAY);
-  ctx.fillText(totalStr, padX + 42, heroY + 174);
+  ctx.font = `900 ${numSize}px ${DISPLAY}`;
+  ctx.fillText(totalStr, leftZoneX, heroY + 172);
 
-  const countWidth = ctx.measureText(totalStr).width;
   ctx.fillStyle = '#4A453F';
-  ctx.font = `700 28px ${SANS}`;
-  ctx.fillText('pesan', padX + 58 + countWidth, heroY + 170);
+  ctx.font = `700 26px ${SANS}`;
+  ctx.fillText('pesan', leftZoneX + numWidth + 14, heroY + 170);
 
-  /* Right metrics stack inside paper slab */
+  /* Right metrics stack inside paper slab (strictly bounded to 412px, guaranteed 36px+ gutter) */
   const rightColX = padX + contentW - 44;
+  const rightZoneMaxW = 412;
+  const wordsSummary = `${d.totalWords.toLocaleString('id-ID')} kata`;
+  const metaSummary = `${d.totalMedia.toLocaleString('id-ID')} media  •  ${d.totalLinks.toLocaleString('id-ID')} link  •  ${d.avgWordsPerMessage} kata/psn`;
+
   ctx.textAlign = 'right';
   ctx.fillStyle = '#144232';
-  ctx.font = `900 44px ${DISPLAY}`;
-  ctx.fillText(`${d.totalWords.toLocaleString('id-ID')} kata`, rightColX, heroY + 116);
+  fitTextFont(ctx, wordsSummary, rightZoneMaxW, 44, 24, 900, DISPLAY);
+  ctx.fillText(wordsSummary, rightColX, heroY + 116);
 
   ctx.fillStyle = '#4A453F';
-  ctx.font = `700 23px ${SANS}`;
-  ctx.fillText(
-    `${d.totalMedia.toLocaleString('id-ID')} media  •  ${d.totalLinks.toLocaleString('id-ID')} link  •  ${d.avgWordsPerMessage} kata/psn`,
-    rightColX,
-    heroY + 166
-  );
+  fitTextFont(ctx, metaSummary, rightZoneMaxW, 22, 15, 700, SANS);
+  ctx.fillText(metaSummary, rightColX, heroY + 168);
   ctx.textAlign = 'left';
 
   /* Divider line */
@@ -237,15 +363,26 @@ export async function downloadSummaryPng(d: WrappedStats): Promise<void> {
     const p1W = Math.max(120, Math.min(barW - 120, Math.round((p1Pct / 100) * barW)));
     const p2W = barW - p1W;
 
-    /* Labels above bar */
-    ctx.font = `800 24px ${SANS}`;
-    ctx.fillStyle = '#144232';
-    ctx.fillText(`${d.p1} (${d.counts[d.p1].toLocaleString('id-ID')})`, barX, barY - 16);
+    /* Labels above bar with emoji PNG support and clean max-width separation */
+    const p1Label = `${d.p1} (${d.counts[d.p1].toLocaleString('id-ID')})`;
+    const p2Label = `${d.p2} (${d.counts[d.p2].toLocaleString('id-ID')})`;
+    const labelHalfMaxW = Math.floor((barW - 24) / 2);
 
-    ctx.textAlign = 'right';
-    ctx.fillStyle = '#A3301E';
-    ctx.fillText(`${d.p2} (${d.counts[d.p2].toLocaleString('id-ID')})`, barX + barW, barY - 16);
-    ctx.textAlign = 'left';
+    const p1Font = fitRichTextFont(ctx, p1Label, labelHalfMaxW, 24, 15, 800, SANS);
+    drawRichText(ctx, p1Label, barX, barY - 16, p1Font.font, p1Font.size, '#144232', emojiImages);
+
+    const p2Font = fitRichTextFont(ctx, p2Label, labelHalfMaxW, 24, 15, 800, SANS);
+    const p2LabelW = measureRichText(ctx, p2Label, p2Font.font, p2Font.size);
+    drawRichText(
+      ctx,
+      p2Label,
+      barX + barW - p2LabelW,
+      barY - 16,
+      p2Font.font,
+      p2Font.size,
+      '#A3301E',
+      emojiImages
+    );
 
     /* Clipped rounded bar */
     ctx.save();
@@ -317,19 +454,24 @@ export async function downloadSummaryPng(d: WrappedStats): Promise<void> {
   ctx.fillText('POLA WAKTU', padX + 36, stageY + 54);
 
   const ph = `${String(d.peakHour.hour).padStart(2, '0')}:00`;
-  ctx.fillStyle = '#141210';
-  ctx.font = `900 84px ${DISPLAY}`;
-  ctx.fillText(ph, padX + 34, stageY + 144);
+  const peakPill = `${d.peakHour.count.toLocaleString('id-ID')} psn (${d.peakHour.pct})`;
+  const pillFit = fitTextFont(ctx, peakPill, 210, 20, 15, 800, SANS);
+  const ppW = Math.round(ctx.measureText(peakPill).width + 26);
+  const ochreInnerW = leftW - 68; // 408
+  const maxPhW = Math.max(120, ochreInnerW - ppW - 18);
 
-  /* Peak hour pill */
-  const peakPill = `${d.peakHour.count} psn (${d.peakHour.pct})`;
-  ctx.font = `800 20px ${SANS}`;
-  const ppW = Math.round(ctx.measureText(peakPill).width + 28);
-  traceRoundRect(ctx, padX + leftW - 36 - ppW, stageY + 98, ppW, 42, 10);
+  fitTextFont(ctx, ph, maxPhW, 78, 42, 900, DISPLAY);
+  ctx.fillStyle = '#141210';
+  ctx.fillText(ph, padX + 34, stageY + 142);
+
+  /* Peak hour pill aligned right with guaranteed 18px clearance from time text */
+  const ppX = padX + leftW - 34 - ppW;
+  traceRoundRect(ctx, ppX, stageY + 98, ppW, 42, 10);
   ctx.fillStyle = '#141210';
   ctx.fill();
   ctx.fillStyle = '#F5EFE6';
-  ctx.fillText(peakPill, padX + leftW - 36 - ppW + 14, stageY + 126);
+  ctx.font = pillFit.font;
+  ctx.fillText(peakPill, ppX + 13, stageY + 126);
 
   /* Drawn 24-Hour Histogram Box inside Ochre Card */
   const histX = padX + 32;
@@ -372,22 +514,19 @@ export async function downloadSummaryPng(d: WrappedStats): Promise<void> {
   ctx.fillText('PALING MALEM', padX + 250, subY);
 
   ctx.fillStyle = '#141210';
-  ctx.font = `900 34px ${DISPLAY}`;
-  ctx.fillText(d.peakWeekday.full, padX + 36, subY + 42, 200);
-  ctx.fillText(d.latestChat.time, padX + 250, subY + 42, 190);
+  fitTextFont(ctx, d.peakWeekday.full, 194, 34, 22, 900, DISPLAY);
+  ctx.fillText(d.peakWeekday.full, padX + 36, subY + 42);
+  fitTextFont(ctx, d.latestChat.time, 184, 34, 22, 900, DISPLAY);
+  ctx.fillText(d.latestChat.time, padX + 250, subY + 42);
 
   /* Peak date pill strip at very bottom of Ochre card */
+  const peakDateStrip = `REKOR: ${d.peakDate.label.toUpperCase()} (${d.peakDate.count.toLocaleString('id-ID')} PESAN)`;
   traceRoundRect(ctx, padX + 32, stageY + stageH - 64, leftW - 64, 42, 12);
   ctx.fillStyle = '#141210';
   ctx.fill();
   ctx.fillStyle = '#C7F25A';
-  ctx.font = `800 20px ${SANS}`;
-  ctx.fillText(
-    `REKOR: ${d.peakDate.label.toUpperCase()} (${d.peakDate.count} PESAN)`,
-    padX + 48,
-    stageY + stageH - 36,
-    leftW - 96
-  );
+  fitTextFont(ctx, peakDateStrip, leftW - 96, 20, 14, 800, SANS);
+  ctx.fillText(peakDateStrip, padX + 48, stageY + stageH - 36);
 
   /* RIGHT TOP: Deep Forest Streak & Gap Card */
   const topRightH = 236;
@@ -399,18 +538,15 @@ export async function downloadSummaryPng(d: WrappedStats): Promise<void> {
   ctx.font = `800 21px ${SANS}`;
   ctx.fillText('STREAK & JEDA', rightX + 34, stageY + 50);
 
+  const streakHeadline = `${d.longestStreak.days} HARI`;
   ctx.fillStyle = '#C7F25A';
-  ctx.font = `900 58px ${DISPLAY}`;
-  ctx.fillText(`${d.longestStreak.days} HARI`, rightX + 34, stageY + 116);
+  fitTextFont(ctx, streakHeadline, rightW - 68, 58, 34, 900, DISPLAY);
+  ctx.fillText(streakHeadline, rightX + 34, stageY + 116);
 
+  const streakRangeLine = `tanpa putus (${d.longestStreak.startDate} - ${d.longestStreak.endDate})`;
   ctx.fillStyle = '#F5EFE6';
-  ctx.font = `600 21px ${SANS}`;
-  ctx.fillText(
-    `tanpa putus (${d.longestStreak.startDate} - ${d.longestStreak.endDate})`,
-    rightX + 34,
-    stageY + 148,
-    rightW - 68
-  );
+  fitTextFont(ctx, streakRangeLine, rightW - 68, 21, 14, 600, SANS);
+  ctx.fillText(streakRangeLine, rightX + 34, stageY + 148);
 
   ctx.strokeStyle = 'rgba(212, 237, 226, 0.28)';
   ctx.lineWidth = 2;
@@ -419,9 +555,10 @@ export async function downloadSummaryPng(d: WrappedStats): Promise<void> {
   ctx.lineTo(rightX + rightW - 34, stageY + 170);
   ctx.stroke();
 
+  const gapLine = `Jeda terlama: ${d.longestGap.shortLabel}`;
   ctx.fillStyle = '#F5EFE6';
-  ctx.font = `700 22px ${SANS}`;
-  ctx.fillText(`Jeda terlama: ${d.longestGap.shortLabel}`, rightX + 34, stageY + 206, rightW - 68);
+  fitTextFont(ctx, gapLine, rightW - 68, 22, 15, 700, SANS);
+  ctx.fillText(gapLine, rightX + 34, stageY + 206);
 
   /* RIGHT BOTTOM: Espresso Surface Starter & Style Card */
   const botRightY = stageY + topRightH + 20;
@@ -445,38 +582,40 @@ export async function downloadSummaryPng(d: WrappedStats): Promise<void> {
   ctx.font = `800 21px ${SANS}`;
   ctx.fillText('INISIATIF & GAYA', rightX + 34, botRightY + 54);
 
-  ctx.fillStyle = '#F5EFE6';
-  fitTextFont(
+  const starterText = `${d.starterLeader.sender} (${d.starterLeader.pctDays})`;
+  const starterFont = fitRichTextFont(ctx, starterText, rightW - 68, 40, 22, 900, DISPLAY);
+  drawRichText(
     ctx,
-    `${d.starterLeader.sender} (${d.starterLeader.pctDays})`,
-    rightW - 68,
-    40,
-    24,
-    900,
-    DISPLAY
+    starterText,
+    rightX + 34,
+    botRightY + 106,
+    starterFont.font,
+    starterFont.size,
+    '#F5EFE6',
+    emojiImages
   );
-  ctx.fillText(`${d.starterLeader.sender} (${d.starterLeader.pctDays})`, rightX + 34, botRightY + 106);
 
   ctx.fillStyle = '#C2B9AE';
   ctx.font = `600 21px ${SANS}`;
-  ctx.fillText('paling sering mulai chat duluan', rightX + 34, botRightY + 138, rightW - 68);
+  ctx.fillText('paling sering mulai chat duluan', rightX + 34, botRightY + 138);
 
-  ctx.fillStyle = '#F5EFE6';
-  ctx.font = `700 21px ${SANS}`;
-  ctx.fillText(
-    `Double-text: ${d.doubleText.leader} (${d.doubleText.leaderCount}x)`,
+  const doubleLine = `Double-text: ${d.doubleText.leader} (${d.doubleText.leaderCount.toLocaleString('id-ID')}x)`;
+  const doubleFont = fitRichTextFont(ctx, doubleLine, rightW - 68, 21, 14, 700, SANS);
+  drawRichText(
+    ctx,
+    doubleLine,
     rightX + 34,
     botRightY + 178,
-    rightW - 68
+    doubleFont.font,
+    doubleFont.size,
+    '#F5EFE6',
+    emojiImages
   );
+
+  const styleMetaLine = `Pesan terpanjang: ${d.longestMessage.wordCount} kata • Median balas ${d.responseStats.medianReplyMin} mnt`;
   ctx.fillStyle = '#C2B9AE';
-  ctx.font = `600 20px ${SANS}`;
-  ctx.fillText(
-    `Pesan terpanjang: ${d.longestMessage.wordCount} kata • Median balas ${d.responseStats.medianReplyMin} mnt`,
-    rightX + 34,
-    botRightY + 210,
-    rightW - 68
-  );
+  fitTextFont(ctx, styleMetaLine, rightW - 68, 20, 14, 600, SANS);
+  ctx.fillText(styleMetaLine, rightX + 34, botRightY + 210);
 
   /* ============================================================
      5. EXPRESSIVE SHOWCASE RIBBON: WORD PILLS + WHATSAPP EMOJIS
@@ -558,10 +697,11 @@ export async function downloadSummaryPng(d: WrappedStats): Promise<void> {
         iconSize
       );
 
+      const countStr = `${cnt.toLocaleString('id-ID')}x`;
       ctx.fillStyle = idx === 0 ? '#C7F25A' : '#F5EFE6';
-      ctx.font = `800 22px ${SANS}`;
+      fitTextFont(ctx, countStr, slotW - 12, 22, 13, 800, SANS);
       ctx.textAlign = 'center';
-      ctx.fillText(`${cnt}x`, ex + (slotW - 4) / 2, ey + 108);
+      ctx.fillText(countStr, ex + (slotW - 4) / 2, ey + 108);
       ctx.textAlign = 'left';
     });
   } else {
@@ -599,10 +739,26 @@ export async function downloadSummaryPng(d: WrappedStats): Promise<void> {
   ctx.fillStyle = '#C7F25A';
   ctx.fillText(scoreBadge, padX + contentW - 44 - sbW + 18, vY + 60);
 
-  /* Giant Verdict Headline */
-  ctx.fillStyle = '#141210';
-  fitTextFont(ctx, d.bucin.verdictTitle, contentW - 88, 74, 42, 900, DISPLAY);
-  ctx.fillText(d.bucin.verdictTitle, padX + 44, vY + 156);
+  /* Giant Verdict Headline with WhatsApp emoji PNG support */
+  const verdictFont = fitRichTextFont(
+    ctx,
+    d.bucin.verdictTitle,
+    contentW - 88,
+    74,
+    36,
+    900,
+    DISPLAY
+  );
+  drawRichText(
+    ctx,
+    d.bucin.verdictTitle,
+    padX + 44,
+    vY + 156,
+    verdictFont.font,
+    verdictFont.size,
+    '#141210',
+    emojiImages
+  );
 
   /* Inner Defense Respect Strip with WhatsApp/Apple Emojis (⚖️ & 🫡) */
   const defX = padX + 36;
@@ -617,18 +773,22 @@ export async function downloadSummaryPng(d: WrappedStats): Promise<void> {
   const saluteImg = emojiImages.get('🫡') ?? null;
 
   drawEmojiOrFallback(ctx, '⚖️', scaleImg, defX + 26, defY + 18, 26);
-  ctx.fillStyle = '#C7F25A';
-  ctx.font = `800 20px ${SANS}`;
-  ctx.fillText(
-    `PEMBELAAN BUAT ${d.bucin.defenseName.toUpperCase()}`,
+  const defHeader = `PEMBELAAN BUAT ${d.bucin.defenseName.toUpperCase()}`;
+  const defHeaderFont = fitRichTextFont(ctx, defHeader, defW - 92, 20, 14, 800, SANS);
+  drawRichText(
+    ctx,
+    defHeader,
     defX + 62,
     defY + 38,
-    defW - 92
+    defHeaderFont.font,
+    defHeaderFont.size,
+    '#C7F25A',
+    emojiImages
   );
 
   const defLine = `Total ${d.bucin.defenseMessages.toLocaleString('id-ID')} pesan terkirim, sabar nunggu hingga ${d.bucin.defenseMaxWait}, respek!`;
   ctx.fillStyle = '#F5EFE6';
-  fitTextFont(ctx, defLine, defW - 96, 23, 18, 600, SANS);
+  fitTextFont(ctx, defLine, defW - 96, 23, 16, 600, SANS);
   ctx.fillText(defLine, defX + 26, defY + 80);
   const defLineW = ctx.measureText(defLine).width;
   drawEmojiOrFallback(
