@@ -1,0 +1,7 @@
+chat/
+*.zip
+WhatsApp Chat*.txt
+_chat.txt
+.git/
+node_modules/
+.next/

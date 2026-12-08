@@ -1,0 +1,14 @@
+# Dependencies & Next.js build output
+node_modules/
+.next/
+out/
+next-env.d.ts
+tsconfig.tsbuildinfo
+
+# Never publish personal WhatsApp chat exports
+chat/
+*.zip
+WhatsApp Chat*.txt
+_chat.txt
+.DS_Store
+Thumbs.db

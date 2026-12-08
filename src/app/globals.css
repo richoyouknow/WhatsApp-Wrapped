@@ -1,0 +1,161 @@
+@import "tailwindcss";
+
+:root {
+  /* Neutrals */
+  --ink: #141210;
+  --ink-surface: #1F1C19;
+  --ink-elevated: #282420;
+  --ink-border: #3A342E;
+  --paper: #F5EFE6;
+  --paper-surface: #EAE1D4;
+  --paper-border: #CFC3B2;
+  --muted-on-light: #4A453F;
+  --muted-on-dark: #C2B9AE;
+
+  /* 3 Core Colors + 1 Deliberate Accent (all WCAG AA verified) */
+  --forest: #184E3B;
+  --forest-deep: #144232;
+  --forest-soft: #D4EDE2;
+  --terracotta: #B83B28;
+  --terracotta-deep: #A3301E;
+  --terracotta-light: #F27D68;
+  --terracotta-bright: #FF8E7A;
+  --ochre: #D99B26;
+  --ochre-ink: #2B1F09;
+  --accent: #C7F25A;
+}
+
+@layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    min-height: 100dvh;
+    font-family: var(--font-sans), -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background-color: var(--ink);
+    color: var(--paper);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    overflow-x: hidden;
+  }
+
+  html,
+  body,
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+
+  html::-webkit-scrollbar,
+  body::-webkit-scrollbar,
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
+  /* Base-layer interactive cursor affordance (R-39) */
+  a[href],
+  button,
+  summary,
+  select,
+  label[for],
+  input[type='checkbox'],
+  input[type='radio'],
+  [role='button'],
+  [role='tab'] {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  [aria-disabled='true'] {
+    cursor: not-allowed;
+  }
+
+  :focus-visible {
+    outline: 3px solid var(--accent);
+    outline-offset: 2px;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display), Georgia, 'Times New Roman', serif;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Tactile editorial paper-grain identity motif (subtle print texture, never grid slop) */
+.zine-grain {
+  position: relative;
+}
+
+.zine-grain::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.035;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  z-index: 1;
+}
+
+.focus-dark :focus-visible {
+  outline-color: var(--ink);
+}
+
+.scroll-smooth-safe {
+  scroll-behavior: smooth;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scroll-smooth-safe {
+    scroll-behavior: auto;
+  }
+}
+
+/* Auto-play progress segment animation */
+@keyframes storyFill {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.progress-playing {
+  transform-origin: left center;
+  animation: storyFill 7000ms linear forwards;
+}
+
+/* Temporary clean full-height framing while html-to-image captures a slide PNG */
+.exporting-slide {
+  height: auto !important;
+  max-height: none !important;
+  min-height: 760px !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  overflow: visible !important;
+}
+
+.exporting-slide main {
+  overflow: visible !important;
+  height: auto !important;
+  max-height: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .progress-playing {
+    animation: none;
+    transform: scaleX(1);
+  }
+}
